@@ -88,16 +88,19 @@ def resolve_template(
 
 
 def default_output_name(
-    directory: str | Path, template: TemplateInfo | None = None
+    directory: str | Path,
+    template: TemplateInfo | None = None,
+    start_date: str | date | None = None,
 ) -> str:
-    """报告默认文件名：模板标题前缀 + 机种 + 月份。
+    """报告默认文件名：模板标题前缀 + 机种 + 开始日期的月份。
 
+    月份取界面上选的「开始日期」，没填才用今天。
     例：``2.2 Harmonic Current Test_FSM038-GQ1G_11月.xlsx``
     """
     model = Path(directory).expanduser().name
     prefix = template.prefix if template is not None else FALLBACK_NAME_PREFIX
-    month = f"{date.today().month}月"
-    return f"{prefix}{model}_{month}.xlsx"
+    when = parse_start_date(start_date) or date.today()
+    return f"{prefix}{model}_{when.month}月.xlsx"
 
 
 # ---------------------------------------------------------------- 写表格
@@ -309,8 +312,10 @@ def build_report(
 
     if len(measurements) < len(sections):
         notify("正在裁掉没用到的分区…")
+        # 模板里表格底边只画到最后一个负载块（Judgement 之前两列），Comments
+        # 那几列本来就没有粗线；按 Comments 列倒推右边界，别多画。
         right_column = (
-            comments_column + 1 if comments_column is not None else worksheet.max_column
+            comments_column - 2 if comments_column is not None else worksheet.max_column
         )
         trim_unused_sections(worksheet, sections, len(measurements), right_column)
 
@@ -318,7 +323,7 @@ def build_report(
     output_path = (
         Path(output).expanduser()
         if output
-        else Path.cwd() / default_output_name(directory, template_info)
+        else Path.cwd() / default_output_name(directory, template_info, start_date)
     )
     if output_path.suffix.lower() != ".xlsx":
         output_path = output_path.with_suffix(".xlsx")

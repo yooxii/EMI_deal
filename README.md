@@ -561,7 +561,7 @@ uv tool run ruff check --fix src     # 自动修复可修复项
 ### 16.1 入口与代码
 
 - 入口：主窗口**第二个 Tab「谐波报告」**（第 1 页是「EMI 报告」）。
-  「工具 → 谐波报告」保留，作用改为切到该页。
+  「工具」菜单里不再放谐波报告的入口（Tab 已经常驻，重复的菜单项已移除）。
 - 界面：[src/harmonic/window.py](src/harmonic/window.py) 的 `HarmonicPanel`（QWidget，
   由 [src/gui/mainWin.py](src/gui/mainWin.py) 的 `QTabWidget` 装配成第 2 页）。
 - 逻辑：[src/harmonic/](src/harmonic) —— `datasource`（txt 解析）、`template`（按负载组合选模板、
@@ -578,7 +578,7 @@ EMI 走 `EMIWindow.main_func()`。共用的只有 `template/` 目录与日志。
 
 - 选「测试图片」时替换 5.1 小节里的示例照片，宽固定 8 cm，纵向超出 5.1 就等比缩小。
 - 原始 txt 打包成 zip 后，用 `OLEObjects.Add` 作为真正的内嵌附件放在 5.2 的 Comments 第一条；
-  **图标要先设 `Width` 再设 `Height`**（包图标保持长宽比，顺序反了会被撑成 39pt，跨行）。
+  只设 `Top` / `Left`（**不设** `Width` / `Height`），图标大小交给 Excel 自己按行高舒展。
 
 ### 16.4 重要坑：装了 Pillow 的 openpyxl 会自己保留图片
 

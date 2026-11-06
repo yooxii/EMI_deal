@@ -312,7 +312,7 @@ class HarmonicPanel(QWidget):
 
         template = self._resolved_template()
         info = resolve_template(directory, template)
-        suggestion = default_output_name(directory, info)
+        suggestion = default_output_name(directory, info, start_text)
         chosen, _ = QFileDialog.getSaveFileName(
             self,
             "保存报告",

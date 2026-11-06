@@ -28,7 +28,8 @@ def excel_available() -> bool:
     except ImportError:
         return False
     try:
-        application = win32com.client.Dispatch("Excel.Application")
+        # 用 DispatchEx 探：另起独立实例，探完 Quit 不会影响用户开着的 Excel
+        application = win32com.client.DispatchEx("Excel.Application")
     except Exception:
         return False
     with contextlib.suppress(Exception):
@@ -55,7 +56,8 @@ def embed_file(
     application = None
     workbook = None
     try:
-        application = win32com.client.Dispatch("Excel.Application")
+        # DispatchEx：另起一个 Excel 实例，Quit 时不会把用户已经开着的 Excel 一起关掉
+        application = win32com.client.DispatchEx("Excel.Application")
         application.Visible = False
         application.DisplayAlerts = False
         workbook = application.Workbooks.Open(str(workbook_path))
@@ -67,11 +69,8 @@ def embed_file(
         ole_object = worksheet.OLEObjects().Add(
             None, str(file_path), False, True, "", 0, label or file_path.name
         )
-        # 顺序很关键：包图标保持长宽比，先设 Height 再设 Width 会按比例把高度
-        # 撑到 39pt（行高才 18），图标就跨到下面几行去。必须 Width → Height。
-        size = min(max(float(cell.Height), 12.0), 20.0)
-        ole_object.Width = size
-        ole_object.Height = size
+        # 只定位，不设宽高：包图标让 Excel 自己撑开，强行设尺寸会按比例把高度
+        # 撑到 39pt（行高才 18），图标跨行且变形。
         ole_object.Top = float(cell.Top)
         ole_object.Left = float(cell.Left) + 2.0
 

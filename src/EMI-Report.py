@@ -81,7 +81,7 @@ from picmatch import DEFAULT_PIC_DIR, describe_match, find_model_image
 
 LOG_FILENAME = "EMIRper.log"
 APP_TITLE = "ORT报告制作工具"  # 窗口标题前缀（后面跟随数据路径的文件夹名）
-APP_VERSION = "1.0"
+APP_VERSION = "1.0.1"
 STATE_SAVE_DELAY_MS = 300  # 输入变化后延迟落盘的防抖时间
 SERIAL_REFRESH_DELAY_MS = 500  # 数据路径变化后延迟刷新序列号的防抖时间
 REPORT_FILE_SUFFIX = ".pdf"  # 提取序列号时依据的报告文件后缀
@@ -335,7 +335,9 @@ HELP_DOCUMENT = (
     "\n"
     "七、日志与状态\n"
     "  · 工具 → 查看日志（Ctrl+J）：可更新 / 清空 / 导出日志，出问题先看这里；\n"
-    "  · 输入内容与设置会自动保存，程序异常退出后重开自动恢复。\n"
+    "  · 输入内容与设置会自动保存，程序异常退出后重开自动恢复；\n"
+    "  · 报告成功生成后，上一批的任务数据（数据路径 / 周期 / 版本 / 工令 / 图片 /\n"
+    "    日期 / 序列号表）会自动清理，只保留模版路径、测试细节、负载数量与设置。\n"
     "\n"
     "八、输出与收尾\n"
     "  · 报告与 zip 生成在「数据路径的上一级目录」，报告名为\n"
@@ -595,7 +597,6 @@ class EMIWindow(MainWindow):
         self.action_log.triggered.connect(self.show_log)
         self.action_topdf.triggered.connect(self.show_docx2pdf)
         self.action_wordreplace.triggered.connect(self.show_wordreplace)
-        self.action_harmonic.triggered.connect(self.show_harmonic)
 
     # ---- 界面状态持久化 -------------------------------------------------- #
 
@@ -696,20 +697,42 @@ class EMIWindow(MainWindow):
 
     # ---- 序列号 ---------------------------------------------------------- #
 
-    def clear_inputs(self) -> None:
-        """清空除「模版路径」「测试细节」以外的输入内容。"""
+    def _reset_run_inputs(self, reset_date: bool = True) -> None:
+        """清掉一次任务相关的输入（模版路径、测试细节、负载数量、设置都保留）。"""
         self.lineEdit_model.clear()
-        self.spin_qty.setValue(DEFAULT_LOAD_QTY)
         self.lineEdit_week.clear()
         self.lineEdit_rev.clear()
         self.lineEdit_workerno.clear()
         self.lineEdit_img.clear()
-        self.date_test.setDate(QDate.currentDate())
+        if reset_date:
+            self.date_test.setDate(QDate.currentDate())
         self.check_diff_workno.setChecked(False)
         self.serial_overrides.clear()
+
+    def clear_inputs(self) -> None:
+        """清空除「模版路径」「测试细节」以外的输入内容。"""
+        self._reset_run_inputs()
+        self.spin_qty.setValue(DEFAULT_LOAD_QTY)
         self.save_state()
         self.refresh_serial_numbers()
         logger.info("已清空输入内容（保留了模版路径与测试细节）。")
+
+    def discard_failed_run_state(self) -> None:
+        """报告生成成功后，清理之前（出错退出时）保存下来的任务数据。
+
+        这些数据（数据路径 / 周期 / 版本 / 工令 / 图片 / 日期 / 序列号表）是上一批
+        留下的，报告已经出来了就该丢掉，免得下一批误用旧值。模版路径、测试细节、
+        负载数量与设置属于长期项，一律保留。
+        """
+        self._reset_run_inputs(reset_date=False)
+        self.table_serial.setRowCount(0)
+        self.text_serial.clear()
+        self.app_state.discard_run_data()
+        self.save_state()
+        logger.info(
+            "报告已生成，已清理上次出错退出保存的任务数据"
+            "（数据路径 / 周期 / 版本 / 工令 / 图片 / 序列号表）。"
+        )
 
     def restart_application(self) -> None:
         """重启程序；当前输入与设置已持久化，重启后会自动恢复。"""
@@ -922,7 +945,9 @@ class EMIWindow(MainWindow):
         model = os.path.basename(model_dir.rstrip("\\/"))
         image_path = find_model_image(model, DEFAULT_PIC_DIR)
         if not image_path:
-            logger.info("机种 %s 没有匹配的测试图片（图片目录: %s）", model, DEFAULT_PIC_DIR)
+            logger.info(
+                "机种 %s 没有匹配的测试图片（图片目录: %s）", model, DEFAULT_PIC_DIR
+            )
             return
         self.lineEdit_img.setText(image_path)
         logger.info(
@@ -994,10 +1019,6 @@ class EMIWindow(MainWindow):
         self._focus_or_create(
             "wordreplace_win", lambda: WordReplace(rootpath=self.rootpath)
         )
-
-    def show_harmonic(self) -> None:
-        """切到「谐波报告」页（工具 → 谐波报告）。"""
-        self.tabs.setCurrentWidget(self.tab_harmonic)
 
     def show_setting(self) -> None:
         self._focus_or_create("setting_win", self._build_setting_window)
@@ -1360,6 +1381,9 @@ class EMIWindow(MainWindow):
                 QMessageBox.critical(
                     self, "Error", f"Error during zipping or embedding: {exc}"
                 )
+
+        # 报告已经落盘，清掉上一批（通常是出错退出时）留下的任务数据
+        self.discard_failed_run_state()
 
     def _write_header(self, sheet, model_dir_name: str) -> str:
         """写入全局表头（型号 / 日期 / 测试细节），返回单体型号名。
@@ -2006,7 +2030,11 @@ class EMIWindow(MainWindow):
             return excel
 
     def add_zip_to_excel(
-        self, zipname: str, save_file: str, close_workbook: bool = False, visible: bool = True
+        self,
+        zipname: str,
+        save_file: str,
+        close_workbook: bool = False,
+        visible: bool = True,
     ) -> None:
         """把压缩包作为 OLE 对象嵌入报告的最后一页并补齐边框。
 

@@ -248,16 +248,29 @@ def _shrink_conditional_formatting(worksheet, last_row: int) -> None:
             worksheet.conditional_formatting.add(clamped, rule)
 
 
-def _close_table_bottom(worksheet, last_row: int, right_column: int) -> None:
-    """把 5.2 表格的底边补回粗线（模板原本画在最后一个分区的末行）。"""
-    for column in range(TABLE_FIRST_COLUMN, right_column + 1):
+def _close_table_bottom(
+    worksheet, last_row: int, right_column: int, edges: Sequence
+) -> None:
+    """把 5.2 表格的底边补回去。
+
+    样式不写死 medium，照抄模板原来末行（删行前记录下来的 edges）的底边：几个
+    模板的表格右边界并不一样（100%-75W 只到 P 列，100%-50%-20%-10% 画到 U 列）。
+    """
+    for offset, column in enumerate(range(TABLE_FIRST_COLUMN, right_column + 1)):
         cell = worksheet.cell(last_row, column)
         old = cell.border
+        reference = edges[offset] if offset < len(edges) else None
+        style = (
+            reference.style if reference is not None and reference.style else "medium"
+        )
+        color = None
+        if reference is not None:
+            color = reference.color
         cell.border = Border(
             left=old.left,
             right=old.right,
             top=old.top,
-            bottom=Side(style="medium", color=old.bottom.color or "FF000000"),
+            bottom=Side(style=style, color=color or old.bottom.color),
         )
 
 
@@ -273,6 +286,11 @@ def trim_unused_sections(
         return sections[-1] if sections else 0
 
     keep_last = sections[used] - 1
+    # 模板原来的表格末行，删行前先把底边样式记下来（删完这行就没了）
+    bottom_edges = [
+        worksheet.cell(worksheet.max_row, column).border.bottom
+        for column in range(TABLE_FIRST_COLUMN, right_column + 1)
+    ]
     count = worksheet.max_row - sections[used] + 1
     if count > 0:
         worksheet.delete_rows(sections[used], count)
@@ -292,5 +310,5 @@ def trim_unused_sections(
         del worksheet.row_dimensions[row]
 
     _shrink_conditional_formatting(worksheet, keep_last)
-    _close_table_bottom(worksheet, keep_last, right_column)
+    _close_table_bottom(worksheet, keep_last, right_column, bottom_edges)
     return keep_last

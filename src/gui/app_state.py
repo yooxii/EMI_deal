@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 STATE_FILENAME = "ui_state.json"
 FALLBACK_DIR_NAME = "EMI-Report"
 
+_MISSING = object()  # 用来判断某个键到底存不存在
+
 # 状态键名
 KEY_TEMPLATE_PATH = "template_path"
 KEY_MODEL_PATH = "model_path"
@@ -37,6 +39,19 @@ KEY_TEST_DATE = "test_date"
 KEY_SETTINGS = "settings"
 KEY_SERIAL_OVERRIDES = "serial_overrides"  # {序列号: [工令, 版本]}
 KEY_DIFF_WORKNO = "diff_workno"  # 是否勾选「工令不同」（展开按序列号填写表格）
+
+# 一次任务（跑一份报告）才会用到的输入项。程序出错退出时这些也会被一起保存，
+# 一次报告成功生成之后就该丢掉，免得下一次沿用上一批的数据。
+RUN_KEYS = (
+    KEY_MODEL_PATH,
+    KEY_WEEK,
+    KEY_REV,
+    KEY_WORKNO,
+    KEY_IMAGE_PATH,
+    KEY_TEST_DATE,
+    KEY_SERIAL_OVERRIDES,
+    KEY_DIFF_WORKNO,
+)
 
 
 def state_directory() -> str:
@@ -81,6 +96,31 @@ class AppState:
         """合并若干键值并立即落盘。"""
         self._data.update(values)
         self.save()
+
+    def discard_run_data(self) -> None:
+        """丢弃一次任务的输入，只留模版路径、测试细节与设置。
+
+        报告成功生成后调用：把之前（多半是出错退出时）落盘的任务数据清掉，
+        下次打开程序不会再恢复上一批的数据路径 / 工令 / 序列号表。
+        同时清理原子写留下的临时文件。
+        """
+        dropped = [
+            key for key in RUN_KEYS if self._data.pop(key, _MISSING) is not _MISSING
+        ]
+        self._remove_temp_file()
+        if dropped:
+            self.save()
+        logger.info("已清理上次保存的任务数据: %s", ", ".join(dropped) or "无")
+
+    def _remove_temp_file(self) -> None:
+        """删掉原子写留下的 ``ui_state.json.tmp``（上次写到一半被打断时会有）。"""
+        tmp_path = f"{self.path}.tmp"
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+                logger.debug("已删除状态临时文件: %s", tmp_path)
+        except OSError as exc:
+            logger.warning("删除状态临时文件失败(%s): %s", tmp_path, exc)
 
     def save(self) -> None:
         """原子写入状态文件：先写临时文件，再整体替换。"""
