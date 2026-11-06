@@ -1,11 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+import shutil
 
 a = Analysis(
     ['src/EMI-Report.py'],
-    pathex=[],
+    pathex=['src'],
     binaries=[],
-    datas=[],
+    # template/ 里既有 2.1 EMI 模板也有 2.2 谐波模板，一起随包分发
+    datas=[('template', 'template')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -43,3 +46,11 @@ coll = COLLECT(
     upx_exclude=[],
     name='EMIRper',
 )
+
+# ---- 打包后把 template/ 复制到 exe 同级目录 ----
+# 谐波窗口启动时优先用 exe 旁边的 template/，现场换模板不用重新打包。
+_source = os.path.join(SPECPATH, 'template')
+_target = os.path.join(DISTPATH, 'EMIRper', 'template')
+if os.path.isdir(_source):
+    shutil.copytree(_source, _target, dirs_exist_ok=True)
+    print(f'[spec] template 已复制到 {_target}')

@@ -1,7 +1,35 @@
 # 更新日志
 
-本文件记录 EMI-Report（EMI_deal）的重要变更。
+本文件记录「ORT报告制作工具」（EMI_deal）的重要变更。
 版本号显示在程序「帮助 → 关于」窗口中。
+
+## [1.0] - 2026-11-06（正式版）
+
+> 本次起程序更名为「ORT报告制作工具」，EMI 与谐波两个功能合并为同一程序的两个 Tab，
+> 版本号重新从 1.0 起算；此前的 2.x 记录保留在下方作为历史。
+
+### 新增
+
+- **程序更名**：界面标题改为「ORT报告制作工具」（`APP_TITLE`，后面仍跟数据目录的机种名）。
+  exe 名 `EMIRper` 与 `setApplicationName("EMI-Report")` 保持不变——后者决定界面状态文件的
+  路径，改了会丢掉已记住的模板/数据路径。
+- **主界面改为两个 Tab**：第 1 页「EMI 报告」（原主界面），第 2 页「谐波报告」；
+  「工具 → 谐波报告」保留，作用改为切到该页。
+- **谐波报告并入**：原 `D:\Desktop_Li\code\Har` 项目（tkinter 版谐波工具）并进本程序。
+  界面用 PySide6 重写成 `HarmonicPanel`（[src/harmonic/window.py](src/harmonic/window.py)），
+  逻辑复用 `src/harmonic/` 包：读 EMC Partner 导出的 txt → 填 `2.2 Harmonic Current Test_<负载组合>.xlsx`
+  → 5.1 插测试照片（宽 8 cm，超高自动等比缩小）→ 5.2 写工令 / 开始日期 → 原始 txt 打包成
+  OLE 附件放在 Comments 第一条。
+- 模板按文件名里的负载组合自动匹配；只用到几组样本就只保留几段（多余行整段删除，
+  并补回 5.2 表格底部的粗框线）。
+- `EMIRper.spec` 的 `datas` 增加 `template`，打包后把 `template/` 复制到 exe 同级目录。
+
+### 修复
+
+- **重复 `<drawing>` 导致 Excel 打不开**：装了 Pillow 的 openpyxl 会把模板图片读进
+  `_images` 并在保存时写一个 `<drawing>`；谐波流程再嫁接头一份时工作表里出现两个
+  `<drawing>`，Excel 报「Class Workbooks 的 Open 方法失敗」。现在先 `_images.clear()`，
+  图片统一由 `graphics.inject_graphics()` 嫁接，`_patch_sheet()` 另外摘掉已有的 `<drawing>` 兜底。
 
 ## [2.9] - 2026-10-17
 

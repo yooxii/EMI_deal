@@ -552,3 +552,44 @@ uv tool run ruff check --fix src     # 自动修复可修复项
   该月已有同名机种目录时用 `<机种>-1`、`<机种>-2`，**不覆盖**任何已有数据；只复制 docx。
 - 同系列借用数据时，临时工作目录、报告头 `F5`、压缩包名都改用**报告概览里的机种名**，
   并把文档里的源机种名一起替换，保证报告 / 概览 / 数据三处一致。
+
+## 16. 谐波报告并入（2026-11-06，来自 Har 项目）
+
+原来独立的 `D:\Desktop_Li\code\Har` 项目（tkinter 版谐波报告工具）并进本项目，以本项目为主体。
+程序界面标题同步改为 **「ORT报告制作工具」**。
+
+### 16.1 入口与代码
+
+- 入口：主窗口**第二个 Tab「谐波报告」**（第 1 页是「EMI 报告」）。
+  「工具 → 谐波报告」保留，作用改为切到该页。
+- 界面：[src/harmonic/window.py](src/harmonic/window.py) 的 `HarmonicPanel`（QWidget，
+  由 [src/gui/mainWin.py](src/gui/mainWin.py) 的 `QTabWidget` 装配成第 2 页）。
+- 逻辑：[src/harmonic/](src/harmonic) —— `datasource`（txt 解析）、`template`（按负载组合选模板、
+  裁掉多余样本分区）、`report`（主流程 `build_report`）、`graphics`（图片嫁接）、`ole`（压缩包附件）。
+- 模板：`template/2.2 Harmonic Current Test_<负载组合>.xlsx`。`template/` 里 EMI 与谐波两套模板混放，
+  `parse_template_name()` 只认文件名含 `Harmonic` 的那些。
+
+### 16.2 与 EMI 主流程的关系
+
+两套流程共用 `openpyxl` + `win32com`，但**互不调用**：谐波走 `harmonic.report.build_report()`，
+EMI 走 `EMIWindow.main_func()`。共用的只有 `template/` 目录与日志。
+
+### 16.3 图片与附件
+
+- 选「测试图片」时替换 5.1 小节里的示例照片，宽固定 8 cm，纵向超出 5.1 就等比缩小。
+- 原始 txt 打包成 zip 后，用 `OLEObjects.Add` 作为真正的内嵌附件放在 5.2 的 Comments 第一条；
+  **图标要先设 `Width` 再设 `Height`**（包图标保持长宽比，顺序反了会被撑成 39pt，跨行）。
+
+### 16.4 重要坑：装了 Pillow 的 openpyxl 会自己保留图片
+
+`openpyxl` 只有在**装了 Pillow** 时才会把模板里的图片读进 `_images` 并在保存时写回一个
+`<drawing>`。本项目的依赖里有 `pillow`，而原 Har 的 venv 没有，所以两边行为相反：
+
+- 有 Pillow：openpyxl 自己写 `<drawing>`，程序若再嫁接头一份，工作表里就有**两个
+  `<drawing>`**，Excel 直接 `Workbooks.Open` 失败（报「Class Workbooks 的 Open 方法失敗」）。
+- 无 Pillow：openpyxl 把图片全丢掉，必须靠 `graphics.inject_graphics()` 补回。
+
+现在统一策略：`build_report()` 里 `worksheet._images.clear()` 先清空，图片一律由
+`inject_graphics()` 嫁接；`_patch_sheet()` 另外会先摘掉已存在的 `<drawing>` 兜底。
+这样带不带 Pillow 产物都一致，且工作表里只有一个 `<drawing>`。
+

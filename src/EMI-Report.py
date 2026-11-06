@@ -80,8 +80,8 @@ from picmatch import DEFAULT_PIC_DIR, describe_match, find_model_image
 # --------------------------------------------------------------------------- #
 
 LOG_FILENAME = "EMIRper.log"
-APP_TITLE = "EMI-Report"  # 窗口标题前缀（后面跟随数据路径的文件夹名）
-APP_VERSION = "2.9"
+APP_TITLE = "ORT报告制作工具"  # 窗口标题前缀（后面跟随数据路径的文件夹名）
+APP_VERSION = "1.0"
 STATE_SAVE_DELAY_MS = 300  # 输入变化后延迟落盘的防抖时间
 SERIAL_REFRESH_DELAY_MS = 500  # 数据路径变化后延迟刷新序列号的防抖时间
 REPORT_FILE_SUFFIX = ".pdf"  # 提取序列号时依据的报告文件后缀
@@ -288,7 +288,7 @@ SETTING_ITEMS = (
 
 # 「帮助 → 使用文档」窗口显示的正文（v + 版本号）
 HELP_DOCUMENT = (
-    "EMI-Report 使用文档（v" + APP_VERSION + "）\n"
+    "ORT报告制作工具 使用文档（v" + APP_VERSION + "）\n"
     "\n"
     "一、准备\n"
     "  1. 用 ELEKTRA 导出 EMI 报告 PDF，文件名保持「序列号-输入电压-负载-线性.pdf」。\n"
@@ -595,6 +595,7 @@ class EMIWindow(MainWindow):
         self.action_log.triggered.connect(self.show_log)
         self.action_topdf.triggered.connect(self.show_docx2pdf)
         self.action_wordreplace.triggered.connect(self.show_wordreplace)
+        self.action_harmonic.triggered.connect(self.show_harmonic)
 
     # ---- 界面状态持久化 -------------------------------------------------- #
 
@@ -959,6 +960,11 @@ class EMIWindow(MainWindow):
 
     def closeEvent(self, event) -> None:
         """退出时先落盘输入内容，再关闭所有由主窗口打开的窗口。"""
+        harmonic_panel = getattr(self, "tab_harmonic", None)
+        if harmonic_panel is not None and harmonic_panel.is_busy():
+            QMessageBox.information(self, "提示", "谐波报告正在生成，请等它跑完再关。")
+            event.ignore()
+            return
         self.save_state()
         logger.info("程序退出，界面状态已保存: %s", self.app_state.path)
         for window in self.windows:
@@ -988,6 +994,10 @@ class EMIWindow(MainWindow):
         self._focus_or_create(
             "wordreplace_win", lambda: WordReplace(rootpath=self.rootpath)
         )
+
+    def show_harmonic(self) -> None:
+        """切到「谐波报告」页（工具 → 谐波报告）。"""
+        self.tabs.setCurrentWidget(self.tab_harmonic)
 
     def show_setting(self) -> None:
         self._focus_or_create("setting_win", self._build_setting_window)
@@ -2054,10 +2064,12 @@ if __name__ == "__main__":
     app = QApplication()
     # 组织名 / 应用名决定界面状态文件的存放位置（用户配置目录）
     app.setOrganizationName("Acbel")
+    # 应用名沿用 EMI-Report：它决定 QSettings 的状态文件路径，改了会丢掉用户
+    # 已记住的模板/数据路径；界面标题由 APP_TITLE 控制。
     app.setApplicationName("EMI-Report")
 
     logger.info(
-        "EMI-Report 启动: Python %s, PySide6 %s, 工作目录=%s, 日志文件=%s",
+        "ORT报告制作工具 启动: Python %s, PySide6 %s, 工作目录=%s, 日志文件=%s",
         sys.version.split()[0],
         pyside_version,
         os.getcwd(),

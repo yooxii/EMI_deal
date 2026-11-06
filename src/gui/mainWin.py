@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStatusBar,
     QTableWidget,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from gui.res_rc import *  # noqa: F401,F403  # 导入即注册 Qt 资源（:/emipdf/...）
 from gui.widgets import ClickableLabel
+from harmonic.window import HarmonicPanel
 
 logger = logging.getLogger(__name__)
 
@@ -94,10 +96,10 @@ class MainWindow(QMainWindow):
         self.setupUi()
 
     def setupUi(self) -> None:
-        self.setWindowTitle(self.tr("EMI-Report"))
+        self.setWindowTitle(self.tr("ORT报告制作工具"))
         self.setObjectName("MainWindow")
         # 比旧版高一些：新增了「序列号」显示区与「按序列号填写」表格
-        self.resize(600, 680)
+        self.resize(660, 720)
         icon = QIcon()
         icon.addFile(":/emipdf/acbel -1.jpg", QSize(), QIcon.Normal, QIcon.Off)
         self.setWindowIcon(icon)
@@ -116,6 +118,22 @@ class MainWindow(QMainWindow):
         main_widget.setObjectName("mainWidget")
         self.setCentralWidget(main_widget)
 
+        outer = QVBoxLayout(main_widget)
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")
+        outer.addWidget(self.tabs)
+
+        # 第 1 页：EMI 报告（原主界面）
+        self.tab_emi = QWidget()
+        self.tabs.addTab(self.tab_emi, self.tr("EMI 报告"))
+        self._build_emi_tab(self.tab_emi)
+
+        # 第 2 页：谐波报告（原 Har 项目）
+        self.tab_harmonic = HarmonicPanel()
+        self.tabs.addTab(self.tab_harmonic, self.tr("谐波报告"))
+
+    def _build_emi_tab(self, parent: QWidget) -> None:
+        """EMI 报告页：路径输入、补充信息、操作按钮。"""
         h_spacer = QSpacerItem(
             40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
         )
@@ -130,7 +148,7 @@ class MainWindow(QMainWindow):
         outer_layout.addSpacerItem(h_spacer)
         outer_layout.addLayout(self.main_layout)
         outer_layout.addSpacerItem(h_spacer)
-        main_widget.setLayout(outer_layout)
+        parent.setLayout(outer_layout)
 
         self.main_layout.addSpacerItem(v_spacer)
         input_layout = QVBoxLayout()
@@ -368,12 +386,15 @@ class MainWindow(QMainWindow):
 
         self.menuTool = QMenu(self.mainMenuBar)
         self.menuTool.setTitle(self.tr("工具"))
+        self.action_harmonic = QAction(self.tr("谐波报告"), self.menuTool)
+        self.action_harmonic.setToolTip(self.tr("把谐波测试 txt 填进 2.2 模板并出报告"))
         self.action_log = QAction(self.tr("查看日志"), self.menuTool)
         self.action_log.setShortcut("Ctrl+J")
         self.action_topdf = QAction(self.tr("docx转pdf"), self.menuTool)
         self.action_topdf.setShortcut("Ctrl+T")
         self.action_wordreplace = QAction(self.tr("word替换"), self)
         self.action_wordreplace.setShortcut("Ctrl+G")
+        self.menuTool.addAction(self.action_harmonic)
         self.menuTool.addAction(self.action_log)
         self.menuTool.addAction(self.action_topdf)
         self.menuTool.addAction(self.action_wordreplace)
