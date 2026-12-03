@@ -31,6 +31,8 @@ from .config import (
     SECTION_DETAILS_LABEL,
     SERIAL_COLUMN,
     START_DATE_CELL,
+    TABLE_FIRST_COLUMN,
+    TABLE_TOP_ROW,
     UNIT_SCALE,
     VALUE_DECIMALS,
 )
@@ -41,12 +43,16 @@ from .ole import OleError, embed_file, excel_available
 from .template import (
     TemplateInfo,
     describe_templates,
+    find_description_row,
     find_header_column,
     find_section_row,
     find_template,
     find_voltage_row,
     load_columns,
+    outline_block,
     section_rows,
+    styled_last_column,
+    table_bounds,
     trim_unused_sections,
 )
 
@@ -310,14 +316,32 @@ def build_report(
         if blocks == 0:
             warn(warnings, f"样本 {sample_name} 没有写入任何数据，请检查文件内容")
 
+    # 表格右边界在删行前定：几个模板画到不同列（2 负载到 P、3 负载到 S、4 负载到 V）
+    table_last_row, right_column = table_bounds(worksheet, sections)
     if len(measurements) < len(sections):
         notify("正在裁掉没用到的分区…")
-        # 模板里表格底边只画到最后一个负载块（Judgement 之前两列），Comments
-        # 那几列本来就没有粗线；按 Comments 列倒推右边界，别多画。
-        right_column = (
-            comments_column - 2 if comments_column is not None else worksheet.max_column
+        last_row = trim_unused_sections(worksheet, sections, len(measurements))
+    else:
+        last_row = table_last_row
+
+    # 框线必须在删行之后画：delete_rows 会把模板原有的边框一起抹掉。
+    # 5.2 整块套一圈粗框线（标题行到表格末行），测试描述区 B8:P8 同样套一圈。
+    outline_block(
+        worksheet,
+        find_section_row(worksheet, SECTION_DETAILS_LABEL) or TABLE_TOP_ROW,
+        last_row,
+        TABLE_FIRST_COLUMN,
+        right_column,
+    )
+    description_row = find_description_row(worksheet)
+    if description_row is not None:
+        outline_block(
+            worksheet,
+            description_row,
+            description_row,
+            TABLE_FIRST_COLUMN,
+            styled_last_column(worksheet, description_row),
         )
-        trim_unused_sections(worksheet, sections, len(measurements), right_column)
 
     notify("正在打包原始数据…")
     output_path = (

@@ -1,6 +1,6 @@
 [project]
 name = "pdf-deal"
-version = "1.0.1"
+version = "1.0.2"
 description = "ORT 报告制作工具：EMI（PDF→Excel 模板）与谐波（txt→Excel 模板）两套报告，压缩包嵌入附件"
 readme = "README.md"
 requires-python = ">=3.8"

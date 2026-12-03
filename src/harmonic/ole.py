@@ -53,6 +53,9 @@ def embed_file(
         raise OleError(f"没有 pywin32，无法嵌入附件：{exc}") from exc
 
     logger = logging.getLogger(LOGGER_NAME)
+    # Excel 按自己的当前目录解析相对路径，喂相对路径会报「找不到 xxx.xlsx」
+    workbook_path = Path(workbook_path).resolve()
+    file_path = Path(file_path).resolve()
     application = None
     workbook = None
     try:

@@ -41,7 +41,7 @@ KEY_SERIAL_OVERRIDES = "serial_overrides"  # {序列号: [工令, 版本]}
 KEY_DIFF_WORKNO = "diff_workno"  # 是否勾选「工令不同」（展开按序列号填写表格）
 
 # 一次任务（跑一份报告）才会用到的输入项。程序出错退出时这些也会被一起保存，
-# 一次报告成功生成之后就该丢掉，免得下一次沿用上一批的数据。
+# 一次报告成功生成之后就该丢掉，免得下一次打开又恢复上一批的输入。
 RUN_KEYS = (
     KEY_MODEL_PATH,
     KEY_WEEK,
@@ -51,6 +51,21 @@ RUN_KEYS = (
     KEY_TEST_DATE,
     KEY_SERIAL_OVERRIDES,
     KEY_DIFF_WORKNO,
+)
+
+# 谐波报告页的输入项，和 EMI 的键放在同一个 JSON 里（前缀区分，互不覆盖）
+KEY_HARMONIC_DATA = "harmonic_data_dir"
+KEY_HARMONIC_TEMPLATE = "harmonic_template_path"
+KEY_HARMONIC_PHOTO = "harmonic_photo_path"
+KEY_HARMONIC_ORDER = "harmonic_work_order"
+KEY_HARMONIC_DATE = "harmonic_start_date"
+KEY_HARMONIC_RELATIVE = "harmonic_relative_path"  # 模板路径是否显示成相对路径
+
+HARMONIC_RUN_KEYS = (
+    KEY_HARMONIC_DATA,
+    KEY_HARMONIC_PHOTO,
+    KEY_HARMONIC_ORDER,
+    KEY_HARMONIC_DATE,
 )
 
 
@@ -97,20 +112,26 @@ class AppState:
         self._data.update(values)
         self.save()
 
-    def discard_run_data(self) -> None:
-        """丢弃一次任务的输入，只留模版路径、测试细节与设置。
+    def discard(self, keys) -> list[str]:
+        """把若干键从落盘状态里去掉（下次打开就不会恢复它们）。
 
-        报告成功生成后调用：把之前（多半是出错退出时）落盘的任务数据清掉，
-        下次打开程序不会再恢复上一批的数据路径 / 工令 / 序列号表。
-        同时清理原子写留下的临时文件。
+        报告成功生成后调用：这次任务的输入已经用完，留着只会在下次打开时误导；
+        报告出错时不调用，状态照旧保留，重开可以接着填。
         """
-        dropped = [
-            key for key in RUN_KEYS if self._data.pop(key, _MISSING) is not _MISSING
-        ]
+        dropped = [key for key in keys if self._data.pop(key, _MISSING) is not _MISSING]
         self._remove_temp_file()
         if dropped:
             self.save()
-        logger.info("已清理上次保存的任务数据: %s", ", ".join(dropped) or "无")
+        logger.info("界面状态已清理: %s", ", ".join(dropped) or "无")
+        return dropped
+
+    def discard_run_data(self) -> list[str]:
+        """丢掉 EMI 一次任务的输入（模版路径 / 测试细节 / 设置保留）。"""
+        return self.discard(RUN_KEYS)
+
+    def discard_harmonic_data(self) -> list[str]:
+        """丢掉谐波报告页一次任务的输入（模版路径与路径显示模式保留）。"""
+        return self.discard(HARMONIC_RUN_KEYS)
 
     def _remove_temp_file(self) -> None:
         """删掉原子写留下的 ``ui_state.json.tmp``（上次写到一半被打断时会有）。"""
@@ -136,3 +157,18 @@ class AppState:
             logger.debug("界面状态已保存: %s", self.path)
         except OSError as exc:
             logger.warning("保存界面状态失败(%s): %s", self.path, exc)
+
+
+_shared: AppState | None = None
+
+
+def shared_state() -> AppState:
+    """全程序共用一个 AppState。
+
+    EMI 与谐波两个 Tab 写的是同一个 ui_state.json：两个实例各自 load 一份再写回，
+    后写的会把先写的键整个盖掉，所以只能有一个实例。
+    """
+    global _shared
+    if _shared is None:
+        _shared = AppState()
+    return _shared

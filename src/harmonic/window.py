@@ -12,7 +12,7 @@ import logging
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QDate, Qt, QThread, Signal
+from PySide6.QtCore import QDate, QTimer, Qt, QThread, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -39,7 +39,22 @@ from .report import (
 )
 from .template import list_templates
 
+try:  # 单独跑 harmonic 包（比如命令行）时没有 gui，退化成不保存状态
+    from gui.app_state import (
+        KEY_HARMONIC_DATA,
+        KEY_HARMONIC_DATE,
+        KEY_HARMONIC_ORDER,
+        KEY_HARMONIC_PHOTO,
+        KEY_HARMONIC_RELATIVE,
+        KEY_HARMONIC_TEMPLATE,
+        shared_state,
+    )
+except ImportError:  # pragma: no cover - 只在脱离 GUI 运行时发生
+    shared_state = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
+
+STATE_SAVE_DELAY_MS = 300  # 输入变化后延迟落盘的防抖时间
 
 
 class _ClickLabel(QLabel):
@@ -92,8 +107,18 @@ class HarmonicPanel(QWidget):
         self._worker: _Worker | None = None
         self._relative = False
         self._auto_template = True
+        # 界面状态：与 EMI 页共用同一个 ui_state.json，键名带 harmonic_ 前缀
+        self._state = shared_state() if shared_state is not None else None
+        # True=退出时保存（出错/还没成功）；False=成功生成过，退出时保持已清理
+        self._keep_state = True
+        self._state_timer = QTimer(self)
+        self._state_timer.setSingleShot(True)
+        self._state_timer.setInterval(STATE_SAVE_DELAY_MS)
+        self._state_timer.timeout.connect(self.save_state)
         self._build_ui()
         self._reload_templates()
+        self.load_state()
+        self.bind_state_tracking()
 
     # ---- 界面 ---------------------------------------------------------- #
     def _build_ui(self) -> None:
@@ -191,6 +216,79 @@ class HarmonicPanel(QWidget):
     def _show_status(self, text: str) -> None:
         self.status.setText(text)
 
+    # ---- 界面状态 ------------------------------------------------------ #
+    def load_state(self) -> None:
+        """恢复上次的输入（模板路径、数据目录、图片、工令、日期、路径显示模式）。"""
+        if self._state is None:
+            return
+        state = self._state
+
+        saved_template = str(state.get(KEY_HARMONIC_TEMPLATE, "") or "")
+        if saved_template:
+            self._relative = bool(state.get(KEY_HARMONIC_RELATIVE, False))
+            self.label_path_mode.setText(
+                "模板文件(相对)：" if self._relative else "模板文件(绝对)："
+            )
+            self.edit_template.setText(saved_template)
+            self._auto_template = False
+
+        self.edit_data.setText(str(state.get(KEY_HARMONIC_DATA, "") or ""))
+        self.edit_photo.setText(str(state.get(KEY_HARMONIC_PHOTO, "") or ""))
+        self.edit_order.setText(str(state.get(KEY_HARMONIC_ORDER, "") or ""))
+
+        saved_date = QDate.fromString(str(state.get(KEY_HARMONIC_DATE, "")), Qt.ISODate)
+        if saved_date.isValid():
+            self.date_start.setDate(saved_date)
+
+        logger.info("谐波页界面状态已恢复: %s", self._state.path)
+
+    def save_state(self) -> None:
+        """把当前输入写进 ui_state.json（异常退出后重开能恢复）。"""
+        if self._state is None:
+            return
+        self._state.update(
+            {
+                KEY_HARMONIC_DATA: self.edit_data.text(),
+                KEY_HARMONIC_TEMPLATE: self.edit_template.text(),
+                KEY_HARMONIC_PHOTO: self.edit_photo.text(),
+                KEY_HARMONIC_ORDER: self.edit_order.text(),
+                KEY_HARMONIC_DATE: self.date_start.date().toString(Qt.ISODate),
+                KEY_HARMONIC_RELATIVE: self._relative,
+            }
+        )
+
+    def _schedule_state_save(self, *_args) -> None:
+        """输入变化后延迟落盘，避免每个字符都写一次磁盘。"""
+        self._keep_state = True  # 有新输入 = 退出时该保存
+        self._state_timer.start()
+
+    def bind_state_tracking(self) -> None:
+        """所有输入控件的变化都触发一次延迟保存。"""
+        for widget in (self.edit_data, self.edit_photo, self.edit_order):
+            widget.textChanged.connect(self._schedule_state_save)
+        self.edit_template.textChanged.connect(self._schedule_state_save)
+        self.date_start.dateChanged.connect(self._schedule_state_save)
+        self.combo_loads.currentIndexChanged.connect(self._schedule_state_save)
+
+    def flush_state(self) -> None:
+        """主窗口退出前调用：该存的存，成功生成过的那次则保持已清理。"""
+        if self._state_timer.isActive():
+            self._state_timer.stop()
+        if self._keep_state:
+            self.save_state()
+            return
+        if self._state is not None:
+            self._state.discard_harmonic_data()
+            logger.info("谐波报告已成功生成，退出时不再保留这一批的输入。")
+
+    def drop_state_after_success(self) -> None:
+        """报告成功后丢掉这次落盘的输入：下次打开不恢复（界面上不动，想清就按清空）。"""
+        self._state_timer.stop()
+        self._keep_state = False
+        if self._state is not None:
+            self._state.discard_harmonic_data()
+        logger.info("谐波报告生成成功，界面状态已清理（下次打开不恢复这一批的输入）")
+
     # ---- 模板与路径 ---------------------------------------------------- #
     def _reload_templates(self) -> None:
         self._templates = {info.label: info for info in list_templates()}
@@ -282,11 +380,19 @@ class HarmonicPanel(QWidget):
             self.edit_photo.setText(chosen)
 
     def clear_inputs(self) -> None:
+        """清空输入，并把已保存的界面状态一起丢掉（下次打开是干净界面）。"""
         self.edit_data.clear()
         self.edit_photo.clear()
         self.edit_order.clear()
         self.date_start.setDate(QDate.currentDate())
         self._auto_template = True
+        self._state_timer.stop()
+        if self._state is not None:
+            self._state.discard_harmonic_data()
+        self._keep_state = True
+        self.save_state()
+        self._show_status("已清空输入（模板路径保留）")
+        logger.info("谐波页已清空输入内容（保留了模板路径）。")
 
     # ---- 生成 ---------------------------------------------------------- #
     def start_processing(self) -> None:
@@ -324,6 +430,7 @@ class HarmonicPanel(QWidget):
             return
 
         self._set_busy(True)
+        self._keep_state = True  # 开跑就把这批输入当"要保留"，成功后才清
         self._worker = _Worker(
             {
                 "directory": directory,
@@ -362,6 +469,7 @@ class HarmonicPanel(QWidget):
         if not result.ok:
             QMessageBox.warning(self, "失败", result.message)
             return
+        self.drop_state_after_success()
         QMessageBox.information(self, "完成", result.message)
 
     def _on_failed(self, text: str) -> None:

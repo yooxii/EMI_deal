@@ -65,7 +65,7 @@ from gui.app_state import (
     KEY_TEST_DETAIL,
     KEY_WEEK,
     KEY_WORKNO,
-    AppState,
+    shared_state,
 )
 from gui.mainWin import MainWindow
 from gui.ui_docx2pdf import Docx2PdfWindow
@@ -81,7 +81,7 @@ from picmatch import DEFAULT_PIC_DIR, describe_match, find_model_image
 
 LOG_FILENAME = "EMIRper.log"
 APP_TITLE = "ORT报告制作工具"  # 窗口标题前缀（后面跟随数据路径的文件夹名）
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 STATE_SAVE_DELAY_MS = 300  # 输入变化后延迟落盘的防抖时间
 SERIAL_REFRESH_DELAY_MS = 500  # 数据路径变化后延迟刷新序列号的防抖时间
 REPORT_FILE_SUFFIX = ".pdf"  # 提取序列号时依据的报告文件后缀
@@ -308,7 +308,8 @@ HELP_DOCUMENT = (
     "     写入时每个序列号都会填上自己的工令 / 版本 / 周期（不再依赖模板公式）。\n"
     "  6. 测试图片：可选，鼠标悬停在输入框上可预览。\n"
     "  7. 测试细节：点「点击此处获取」从模板读取，也可手工修改。\n"
-    "  8. 清空：清空除「模版路径」「测试细节」以外的输入（测试日期回到今天）。\n"
+    "  8. 清空：清空除「模版路径」「测试细节」以外的输入（测试日期回到今天），\n"
+    "     并把已保存的界面状态一起丢掉。\n"
     "  9. 开始：先做条件校验，再解析 PDF → 写入 Excel → 按设置生成 / 嵌入压缩包 → 完成提示。\n"
     "\n"
     "三、条件匹配校验（写入前自动执行）\n"
@@ -335,9 +336,9 @@ HELP_DOCUMENT = (
     "\n"
     "七、日志与状态\n"
     "  · 工具 → 查看日志（Ctrl+J）：可更新 / 清空 / 导出日志，出问题先看这里；\n"
-    "  · 输入内容与设置会自动保存，程序异常退出后重开自动恢复；\n"
-    "  · 报告成功生成后，上一批的任务数据（数据路径 / 周期 / 版本 / 工令 / 图片 /\n"
-    "    日期 / 序列号表）会自动清理，只保留模版路径、测试细节、负载数量与设置。\n"
+    "  · 输入内容会自动保存，程序出错退出后重开可恢复（谐波页同理）；\n"
+    "  · 报告**成功生成**后，这次落盘的界面状态会被清掉，下次打开不恢复这些输入；\n"
+    "    想当场清干净就按「清空」（谐波页的「清空」同义）。\n"
     "\n"
     "八、输出与收尾\n"
     "  · 报告与 zip 生成在「数据路径的上一级目录」，报告名为\n"
@@ -566,7 +567,9 @@ class EMIWindow(MainWindow):
         self.zip_progressBar: QProgressBar | None = None
 
         # 界面状态持久化：异常退出后重新打开可自动恢复输入内容
-        self.app_state = AppState()
+        self.app_state = shared_state()  # 与谐波页共用同一个 ui_state.json
+        # True=退出时保存状态（出错或还没跑成功）；False=成功生成过，退出时清掉
+        self._keep_state = True
         self.state_timer = QTimer(self)
         self.state_timer.setSingleShot(True)
         self.state_timer.setInterval(STATE_SAVE_DELAY_MS)
@@ -678,6 +681,8 @@ class EMIWindow(MainWindow):
 
     def _schedule_state_save(self, *_args: Any) -> None:
         """输入变化后延迟落盘，避免每个字符都写一次磁盘。"""
+        # 有输入变化 = 手里有一批新数据，退出时该保存（而不是清掉）
+        self._keep_state = True
         self.state_timer.start()
 
     def bind_state_tracking(self) -> None:
@@ -710,28 +715,32 @@ class EMIWindow(MainWindow):
         self.serial_overrides.clear()
 
     def clear_inputs(self) -> None:
-        """清空除「模版路径」「测试细节」以外的输入内容。"""
+        """清空除「模版路径」「测试细节」以外的输入内容，并丢掉已保存的状态。
+
+        这是手动清理：清完关掉程序，下次打开不会再恢复这一批的输入。
+        """
         self._reset_run_inputs()
         self.spin_qty.setValue(DEFAULT_LOAD_QTY)
+        self.state_timer.stop()
+        self.app_state.discard_run_data()
+        self._keep_state = True  # 清空后界面上的内容仍要落盘（等于"干净"状态）
         self.save_state()
         self.refresh_serial_numbers()
         logger.info("已清空输入内容（保留了模版路径与测试细节）。")
 
-    def discard_failed_run_state(self) -> None:
-        """报告生成成功后，清理之前（出错退出时）保存下来的任务数据。
+    def drop_state_after_success(self) -> None:
+        """报告生成成功后，丢掉这次落盘的界面状态：下次打开不恢复。
 
-        这些数据（数据路径 / 周期 / 版本 / 工令 / 图片 / 日期 / 序列号表）是上一批
-        留下的，报告已经出来了就该丢掉，免得下一批误用旧值。模版路径、测试细节、
-        负载数量与设置属于长期项，一律保留。
+        只丢「一次任务」的输入（数据路径 / 周期 / 版本 / 工令 / 图片 / 日期 /
+        序列号表），模版路径、测试细节与设置照旧保留；界面上的内容也不动，
+        想当场清干净就按「清空」。报告出错时不走这里，状态留着方便重开继续。
         """
-        self._reset_run_inputs(reset_date=False)
-        self.table_serial.setRowCount(0)
-        self.text_serial.clear()
+        self.state_timer.stop()  # 别让防抖计时器又把状态写回去
+        self._keep_state = False
         self.app_state.discard_run_data()
-        self.save_state()
         logger.info(
-            "报告已生成，已清理上次出错退出保存的任务数据"
-            "（数据路径 / 周期 / 版本 / 工令 / 图片 / 序列号表）。"
+            "报告生成成功，界面状态已清理（下次打开不恢复这一批的输入）: %s",
+            self.app_state.path,
         )
 
     def restart_application(self) -> None:
@@ -984,14 +993,24 @@ class EMIWindow(MainWindow):
     # ---- 窗口管理 -------------------------------------------------------- #
 
     def closeEvent(self, event) -> None:
-        """退出时先落盘输入内容，再关闭所有由主窗口打开的窗口。"""
+        """退出时落盘输入内容；成功生成过报告的话改为清掉状态。"""
         harmonic_panel = getattr(self, "tab_harmonic", None)
         if harmonic_panel is not None and harmonic_panel.is_busy():
             QMessageBox.information(self, "提示", "谐波报告正在生成，请等它跑完再关。")
             event.ignore()
             return
-        self.save_state()
-        logger.info("程序退出，界面状态已保存: %s", self.app_state.path)
+        if harmonic_panel is not None:
+            harmonic_panel.flush_state()  # 谐波页的输入也一起落盘 / 清理
+        if self._keep_state:
+            self.save_state()
+            logger.info("程序退出，界面状态已保存: %s", self.app_state.path)
+        else:
+            self.state_timer.stop()
+            self.app_state.discard_run_data()
+            logger.info(
+                "程序退出，本次报告已成功生成，界面状态不再保留: %s",
+                self.app_state.path,
+            )
         for window in self.windows:
             window.close()
         super().closeEvent(event)
@@ -1382,8 +1401,8 @@ class EMIWindow(MainWindow):
                     self, "Error", f"Error during zipping or embedding: {exc}"
                 )
 
-        # 报告已经落盘，清掉上一批（通常是出错退出时）留下的任务数据
-        self.discard_failed_run_state()
+        # 报告已经落盘：这批输入不再作为「下次打开要恢复」的状态保留
+        self.drop_state_after_success()
 
     def _write_header(self, sheet, model_dir_name: str) -> str:
         """写入全局表头（型号 / 日期 / 测试细节），返回单体型号名。
@@ -1909,6 +1928,7 @@ class EMIWindow(MainWindow):
 
         self.getpdf_running = True
         self.file_count = len(source_files)
+        self._keep_state = True  # 开跑就把这批输入当"要保留"，生成成功后才清
         logger.info("开始处理: 目录=%s, PDF 数量=%d", directory, self.file_count)
 
         self.statusBar().showMessage("正在处理文件...")

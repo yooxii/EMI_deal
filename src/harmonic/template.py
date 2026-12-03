@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from openpyxl.formatting.formatting import ConditionalFormattingList
-from openpyxl.styles import Border, Side
+from openpyxl.styles import Border, PatternFill, Side
 
 from .config import (
     FIRST_SECTION_ROW,
@@ -248,49 +248,141 @@ def _shrink_conditional_formatting(worksheet, last_row: int) -> None:
             worksheet.conditional_formatting.add(clamped, rule)
 
 
-def _close_table_bottom(
-    worksheet, last_row: int, right_column: int, edges: Sequence
+def _medium_side(worksheet, row: int, column: int) -> Side | None:
+    """找一条模板自带的 medium 边框当样板，画的框才和模板同色同粗细。"""
+    border = worksheet.cell(row, column).border
+    for side in (border.left, border.right, border.top, border.bottom):
+        if side is not None and side.style == "medium":
+            return side
+    for other in range(TABLE_FIRST_COLUMN, worksheet.max_column + 1):
+        border = worksheet.cell(row, other).border
+        for side in (border.left, border.right, border.top, border.bottom):
+            if side is not None and side.style == "medium":
+                return side
+    return None
+
+
+def _set_edge(cell, edge: str, side: Side) -> None:
+    """只换某一边的边框，其余三边保持模板原样。"""
+    border = cell.border
+    parts = {
+        "left": border.left,
+        "right": border.right,
+        "top": border.top,
+        "bottom": border.bottom,
+    }
+    parts[edge] = side
+    try:
+        cell.border = Border(**parts)
+    except AttributeError:
+        # 合并区域里的从属单元格是只读的，跳过
+        return
+
+
+WHITE_FILL = PatternFill(fill_type="solid", fgColor="FFFFFFFF")
+
+
+def _white_margin(
+    worksheet, first_row: int, last_row: int, first_col: int, last_col: int
 ) -> None:
-    """把 5.2 表格的底边补回去。
+    """把框外紧挨着的那一格刷成白底，粗框线才干净利落。"""
+    targets = []
+    for column in range(first_col, last_col + 1):
+        targets.append((first_row - 1, column))
+        targets.append((last_row + 1, column))
+    for row in range(first_row, last_row + 1):
+        targets.append((row, first_col - 1))
+        targets.append((row, last_col + 1))
+    for row, column in targets:
+        if not (1 <= row <= worksheet.max_row and 1 <= column <= worksheet.max_column):
+            continue  # 越界会凭空多出一行/列，把 dimension 撑大
+        try:
+            worksheet.cell(row, column).fill = WHITE_FILL
+        except AttributeError:
+            continue
 
-    样式不写死 medium，照抄模板原来末行（删行前记录下来的 edges）的底边：几个
-    模板的表格右边界并不一样（100%-75W 只到 P 列，100%-50%-20%-10% 画到 U 列）。
+
+def outline_block(
+    worksheet,
+    first_row: int,
+    last_row: int,
+    first_col: int,
+    last_col: int,
+    white_margin: bool = True,
+) -> None:
+    """给一块矩形套一圈粗框线，框外紧挨着的一格刷白底。
+
+    必须放在删行之后调用：``delete_rows`` 会把模板原有的边框一起带走，先画的白画。
+
+    模板自己的 5.2 表格只有左右两边是 medium，上边是 thin、底边在删分区时丢了，
+    所以这里四边统一按模板已有的 medium 线重画，线色也照着模板取。
     """
-    for offset, column in enumerate(range(TABLE_FIRST_COLUMN, right_column + 1)):
-        cell = worksheet.cell(last_row, column)
-        old = cell.border
-        reference = edges[offset] if offset < len(edges) else None
-        style = (
-            reference.style if reference is not None and reference.style else "medium"
-        )
-        color = None
-        if reference is not None:
-            color = reference.color
-        cell.border = Border(
-            left=old.left,
-            right=old.right,
-            top=old.top,
-            bottom=Side(style=style, color=color or old.bottom.color),
-        )
+    if first_row > last_row or first_col > last_col:
+        return
+    side = _medium_side(worksheet, first_row, first_col) or Side(style="medium")
+    for column in range(first_col, last_col + 1):
+        _set_edge(worksheet.cell(first_row, column), "top", side)
+        _set_edge(worksheet.cell(last_row, column), "bottom", side)
+    for row in range(first_row, last_row + 1):
+        _set_edge(worksheet.cell(row, first_col), "left", side)
+        _set_edge(worksheet.cell(row, last_col), "right", side)
+    if white_margin:
+        _white_margin(worksheet, first_row, last_row, first_col, last_col)
 
 
-def trim_unused_sections(
-    worksheet, sections: Sequence[int], used: int, right_column: int
-) -> int:
-    """只保留前 used 个样本分区，把后面的行整段删掉，并补回 5.2 外框。
+def styled_last_column(worksheet, row: int) -> int:
+    """某一行里最右一个带边框的列号（描述区 B8:P8 的右边界就靠它）。"""
+    last = TABLE_FIRST_COLUMN
+    for column in range(TABLE_FIRST_COLUMN, worksheet.max_column + 1):
+        border = worksheet.cell(row, column).border
+        if any(
+            side is not None and side.style
+            for side in (border.left, border.right, border.top, border.bottom)
+        ):
+            last = column
+    return last
+
+
+def table_bounds(worksheet, sections: Sequence[int]) -> tuple[int, int]:
+    """表格 (末行, 右边界列号)，都按模板自身的框线判断。
+
+    右边界不是 Comments 列：2 负载模板画到 P，3 负载到 S，4 负载到 V，
+    按 Comments 倒推会少画或画错列。
+    """
+    if not sections:
+        return worksheet.max_row, worksheet.max_column
+    last_row = sections[-1] + ROWS_PER_SECTION - 1
+    # 模板在表格下面还留了一行空行，末行要用算出来的，不能用 max_row
+    last_row = min(last_row, worksheet.max_row)
+    return last_row, styled_last_column(worksheet, last_row)
+
+
+def find_description_row(worksheet) -> int | None:
+    """找「1 Test Description」那一行（B 列是 1、C 列写着 Test Description）。"""
+    for row in range(1, min(worksheet.max_row, 60) + 1):
+        label = worksheet.cell(row, 3).value
+        if not isinstance(label, str) or "description" not in label.lower():
+            continue
+        number = worksheet.cell(row, 2).value
+        if number is None:
+            continue
+        text = str(number).strip()
+        if text in ("1", "1.0"):
+            return row
+    return None
+
+
+def trim_unused_sections(worksheet, sections: Sequence[int], used: int) -> int:
+    """只保留前 used 个样本分区，把后面的行整段删掉。
 
     模板按 5 组样本准备，实际一般只有 3 组；留着空分区会多出一大截空白表格。
+    框线由 :func:`outline_block` 在本函数之后补，删行会把原来的边框一起带走。
     返回表格最后一行。
     """
     if used <= 0 or used >= len(sections):
         return sections[-1] if sections else 0
 
     keep_last = sections[used] - 1
-    # 模板原来的表格末行，删行前先把底边样式记下来（删完这行就没了）
-    bottom_edges = [
-        worksheet.cell(worksheet.max_row, column).border.bottom
-        for column in range(TABLE_FIRST_COLUMN, right_column + 1)
-    ]
     count = worksheet.max_row - sections[used] + 1
     if count > 0:
         worksheet.delete_rows(sections[used], count)
@@ -310,5 +402,4 @@ def trim_unused_sections(
         del worksheet.row_dimensions[row]
 
     _shrink_conditional_formatting(worksheet, keep_last)
-    _close_table_bottom(worksheet, keep_last, right_column, bottom_edges)
     return keep_last
